@@ -9,10 +9,10 @@ const tiketModel = require('../models/tiketModel');
 const pesananModel = require('../models/pesananModel');
 const tiketService = require('../services/tiketService');
 const pesananService = require('../services/pesananService');
-const jadwalPembelian = require('../services/jadwalPembelianService');
+const jadwalKunjungan = require('../services/jadwalKunjunganService');
 const paymentGateway = require('../services/paymentGateway');
 
-// GET /api/tiket/harga — harga, jam pembelian (waktu server WIB), metode bayar.
+// GET /api/tiket/harga — harga, jam kunjungan (WIB, jam server), metode bayar. Pembelian 24 jam.
 exports.harga = async (_req, res) =>
   ok(res, {
     harga: tiketService.daftarHarga(),
@@ -20,7 +20,13 @@ exports.harga = async (_req, res) =>
     batas_bayar_menit: env.tiket.batasBayarMenit,
     maks_tiket_per_pesanan: 1, // 1 pengguna = 1 tiket per tanggal kunjungan
     maks_hari_pemesanan: env.tiket.maksHariPemesanan,
-    jadwal_pembelian: jadwalPembelian.status(),
+    // Kompatibel dengan aplikasi lama (buka selalu true: pembelian 24 jam).
+    jadwal_pembelian: jadwalKunjungan.info(),
+    jadwal_kunjungan: {
+      zona_waktu: 'Asia/Jakarta',
+      senin_jumat: { ...jadwalKunjungan.JADWAL.weekday },
+      sabtu_minggu: { ...jadwalKunjungan.JADWAL.weekend },
+    },
     penyedia_pembayaran: paymentGateway.aktif().NAMA,
     pembayaran_tersedia: paymentGateway.aktif().isConfigured(),
     metode_pembayaran: paymentGateway.aktif().daftarMetode(),

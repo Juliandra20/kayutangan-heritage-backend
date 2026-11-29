@@ -109,7 +109,9 @@ URL gambar (`url_foto`, `gambar`) relatif terhadap host backend, mis. `http://ho
 
 ```
 POST /tiket/beli ─► pesanan MENUNGGU_PEMBAYARAN ─(POST /pesanan/:kode/bayar {metode})─► halaman bayar gateway
-   │   jam pembelian WIB (server): Sen–Jum 07.00–19.30, Sab–Min 07.00–22.00 (dicek saat pesan & saat mulai bayar)
+   │   pembelian 24 jam; JAM KUNJUNGAN (WIB, jam server) menurut hari pada tanggal kunjungan:
+   │   Sen–Jum 07.00–19.30, Sab–Min 07.00–22.00 (waktu_kunjungan wajib di dalamnya; tiket hari ini
+   │   tidak bisa dipesan/dibayar setelah jam kunjungan hari ini berakhir; scan masuk di luar jam ditolak)
    ├─ webhook gateway (signature valid) / Status API gateway ─► SUCCESS ─► DIBAYAR + tiket ACTIVE + QR token
    ├─ FAILED ─► GAGAL (boleh pilih metode lain sebelum batas bayar)
    └─ EXPIRED / lewat BATAS_BAYAR_MENIT ─► KEDALUWARSA      (user: POST /pesanan/:kode/batal ─► DIBATALKAN)
@@ -119,8 +121,8 @@ Tiket: ACTIVE ─(scan pertama, hari H)─► CHECKED_IN ─(scan berikutnya har
 
 | Method | Path | Akses | Catatan |
 |---|---|---|---|
-| GET | `/tiket/harga` | 🌐 | `penyedia_pembayaran`, harga, `biaya_tambahan`, `batas_bayar_menit`, `jadwal_pembelian` (waktu server WIB, `buka`, `tanggal_default`, `pesan`), `metode_pembayaran` |
-| POST | `/tiket/beli` | 👤 | `{nama_pengunjung, tanggal_kunjungan, waktu_kunjungan, kategori_pengunjung}` (`jumlah_tiket` opsional, hanya boleh 1) → 201 **pesanan**; 422 `PURCHASE_CLOSED` di luar jam; 409 `PESANAN_MASIH_AKTIF` / `TIKET_SUDAH_ADA` (+`fields.kode_pesanan`) bila tanggal itu sudah dipakai |
+| GET | `/tiket/harga` | 🌐 | `penyedia_pembayaran`, harga, `biaya_tambahan`, `batas_bayar_menit`, `jadwal_pembelian` (kompatibilitas: `buka` selalu true, `tanggal_default`, `kunjungan_hari_ini_berakhir`, `pesan`), `jadwal_kunjungan` (`senin_jumat`, `sabtu_minggu`), `metode_pembayaran` |
+| POST | `/tiket/beli` | 👤 | `{nama_pengunjung, tanggal_kunjungan, waktu_kunjungan, kategori_pengunjung}` (`jumlah_tiket` opsional, hanya boleh 1) → 201 **pesanan** (+`jam_kunjungan` {hari, jenis, buka, tutup}); 400 bila `waktu_kunjungan` di luar jam kunjungan hari itu; 422 `JAM_KUNJUNGAN_BERAKHIR` untuk tiket hari ini setelah jam kunjungan berakhir; 409 `PESANAN_MASIH_AKTIF` / `TIKET_SUDAH_ADA` (+`fields.kode_pesanan`) bila tanggal itu sudah dipakai |
 | GET | `/pesanan/saya` | 👤 | riwayat transaksi (termasuk pesanan sistem lama, `sumber: "lama"`) |
 | GET | `/pesanan/:kode` | 👤 | detail pesanan (halaman konfirmasi / bukti) |
 | POST | `/pesanan/:kode/bayar` | 👤 | `{metode}` → transaksi di gateway aktif. QRIS/VA Midtrans: `pembayaran.instruksi` = `{jenis: QRIS, qr_string, qr_image_url, simulator_url}` atau `{jenis: VA/BILL, bank, nomor, biller_code?, simulator_url}` (`simulator_url` hanya sandbox); metode lain: `pembayaran.payment_url` (Snap/DOKU). `pembayaran.jumlah` = nominal yang ditagihkan (= total). Idempoten per metode; metode lama dibatalkan di gateway (best effort) |
@@ -182,5 +184,6 @@ Notifikasi FCM: `data: {type: "payment", target_id: "<kode_tiket>"}` saat tiket 
 - Helmet, CORS allowlist (`CORS_ORIGINS`), rate limit (global, login, register, AI, upload), body JSON maks 100 KB.
 - Upload diverifikasi dari isi file (magic bytes), nama file acak, path traversal ditolak.
 - Production: jalankan di belakang HTTPS (set `TRUST_PROXY=true`), isi `CORS_ORIGINS`.
-#   b a c k e n d - u t a m a - a p p s - w e b  
+#   b a c k e n d - u t a m a - a p p s - w e b 
+ 
  

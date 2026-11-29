@@ -6,6 +6,7 @@ const { env } = require('../config/env');
 const { withTransaction } = require('../config/db');
 const AppError = require('../utils/AppError');
 const waktu = require('../utils/waktu');
+const jadwalKunjungan = require('./jadwalKunjunganService');
 const tiketModel = require('../models/tiketModel');
 const paymentGateway = require('./paymentGateway');
 
@@ -114,6 +115,7 @@ async function toDto(tiket, { includePemesan = false, includeQr = false } = {}) 
     nama_pengunjung: tiket.nama_pengunjung,
     tanggal_kunjungan: tiket.tanggal_kunjungan,
     waktu_kunjungan: waktuKunjungan(tiket.waktu_kunjungan),
+    jam_kunjungan: jadwalKunjungan.jamKunjungan(tiket.tanggal_kunjungan),
     kategori_pengunjung: tiket.kategori_pengunjung,
     jumlah_tiket: tiket.jumlah_tiket,
     harga_satuan: tiket.jumlah_tiket > 0 ? Math.round(tiket.total_harga / tiket.jumlah_tiket) : tiket.total_harga,
@@ -147,17 +149,24 @@ const HASIL = {
   RE_ENTRY_DIIZINKAN: { label: 'RE-ENTRY DIIZINKAN', pesan: 'Masuk kembali dicatat. Pengunjung boleh masuk.', bolehMasuk: true },
   EXPIRED: { label: 'EXPIRED', pesan: 'Tiket sudah melewati tanggal kunjungan dan tidak dapat digunakan.', bolehMasuk: false },
   BELUM_BERLAKU: { label: 'BELUM BERLAKU', pesan: 'Tiket hanya berlaku pada tanggal kunjungannya.', bolehMasuk: false },
+  DI_LUAR_JAM_KUNJUNGAN: {
+    label: 'DI LUAR JAM KUNJUNGAN',
+    pesan: 'Tiket berlaku hari ini, tetapi saat ini di luar jam kunjungan (Senin–Jumat 07.00–19.30, Sabtu–Minggu 07.00–22.00 WIB).',
+    bolehMasuk: false,
+  },
   BELUM_DIBAYAR: { label: 'BELUM DIBAYAR', pesan: 'Pembayaran tiket belum berhasil.', bolehMasuk: false },
   CANCELLED: { label: 'CANCELLED', pesan: 'Tiket dibatalkan.', bolehMasuk: false },
   TIDAK_DITEMUKAN: { label: 'TIKET TIDAK DITEMUKAN', pesan: 'QR tidak dikenali sebagai tiket Kayutangan.', bolehMasuk: false },
 };
 
 /** Keputusan scan (tanpa mengubah data) berdasarkan status & tanggal server. */
-function nilaiTiket(tiket, hariIni) {
+function nilaiTiket(tiket, hariIni, sekarang = waktu.now()) {
   if (tiket.status_pembayaran !== 'Berhasil') return tiket.status_pembayaran === 'Batal' ? 'CANCELLED' : 'BELUM_DIBAYAR';
   if (tiket.status_penggunaan === 'CANCELLED') return 'CANCELLED';
   if (tiket.tanggal_kunjungan < hariIni) return 'EXPIRED';
   if (tiket.tanggal_kunjungan > hariIni) return 'BELUM_BERLAKU';
+  // Masuk (check-in / re-entry) hanya di dalam jam kunjungan hari tersebut.
+  if (!jadwalKunjungan.dalamJamKunjungan(tiket.tanggal_kunjungan, sekarang)) return 'DI_LUAR_JAM_KUNJUNGAN';
   return tiket.status_penggunaan === 'CHECKED_IN' ? 'SUDAH_DIPINDAI_HARI_INI' : 'VALID';
 }
 
@@ -188,7 +197,7 @@ async function validasiQr(isiQr, admin) {
   const token = parseQr(isiQr);
   const tiket = token ? await tiketModel.findByToken(token) : null;
   if (!tiket) return hasilScan('TIDAK_DITEMUKAN', null, hariIni);
-  const kode = nilaiTiket(tiket, hariIni);
+  const kode = nilaiTiket(tiket, hariIni, sekarang);
   // Pemindaian tiket yang ditolak tetap dicatat (mis. barcode lama dipakai lagi).
   if (!HASIL[kode].bolehMasuk) {
     await tiketModel.catatScan(null, { tiketId: tiket.id, adminId: admin.id, jenis: 'DITOLAK', hasil: kode, tanggal: hariIni, waktu: sekarang });
@@ -212,7 +221,7 @@ async function konfirmasiScan(isiQr, admin) {
     // Waktu server diambil SETELAH kunci didapat.
     const sekarang = waktu.now();
     const today = waktu.hariIniWib(sekarang);
-    const nilai = nilaiTiket(t, today);
+    const nilai = nilaiTiket(t, today, sekarang);
     let hasil = nilai;
     if (nilai === 'VALID') {
       await tiketModel.checkIn(conn, t.id, sekarang);

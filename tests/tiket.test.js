@@ -71,37 +71,73 @@ describe('harga & jadwal pembelian (waktu server WIB)', () => {
     expect(JSON.stringify(res.body)).not.toContain(MIDTRANS_KEY);
   });
 
+  // Pembelian tersedia 24 jam (jam server WIB), untuk tanggal kunjungan mana pun.
   test.each([
-    ['weekday 07.00 tepat', SELASA, '07:00:00', 201],
-    ['weekday sebelum 07.00', SELASA, '06:59:59', 422],
-    ['weekday sebelum batas akhir (19.29)', SELASA, '19:29:00', 201],
-    ['weekday 19.30 tepat', SELASA, '19:30:00', 201],
-    ['weekday setelah 19.30', SELASA, '19:30:01', 422],
-    ['weekday 21.00', SELASA, '21:00:00', 422],
-    ['weekend sebelum batas akhir (21.59)', SABTU, '21:59:00', 201],
-    ['weekend setelah 22.00', SABTU, '22:00:01', 422],
-    ['Minggu 22.00 tepat', MINGGU, '22:00:00', 201],
-    ['Minggu 07.00 tepat', MINGGU, '07:00:00', 201],
-  ])('jam pembelian: %s', async (_n, tanggal, jam, expected) => {
-    pada(tanggal, jam);
-    const res = await beli(budi, { tanggal_kunjungan: tanggal });
+    ['01.00 WIB (tengah malam)', '01:00:00'],
+    ['06.59 WIB (sebelum jam kunjungan)', '06:59:59'],
+    ['12.00 WIB', '12:00:00'],
+    ['19.31 WIB (setelah jam kunjungan weekday)', '19:31:00'],
+    ['23.00 WIB', '23:00:00'],
+  ])('pembelian 24 jam: membeli pukul %s tetap bisa', async (_n, jam) => {
+    pada(SELASA, jam);
+    const res = await beli(budi, { tanggal_kunjungan: SABTU, waktu_kunjungan: '20:00' });
+    expect(res.status).toBe(201);
+    expect(res.body.data.jam_kunjungan).toMatchObject({ hari: 'Sabtu', jenis: 'weekend', buka: '07:00', tutup: '22:00' });
+  });
+
+  // Jam kunjungan mengikuti HARI pada tanggal kunjungan (bukan tanggal beli).
+  test.each([
+    ['weekday 07.00 tepat', SELASA, '07:00', 201],
+    ['weekday 06.59', SELASA, '06:59', 400],
+    ['weekday 19.30 tepat', SELASA, '19:30', 201],
+    ['weekday 19.31', SELASA, '19:31', 400],
+    ['weekday 21.00', SELASA, '21:00', 400],
+    ['Sabtu 21.59', SABTU, '21:59', 201],
+    ['Sabtu 22.00 tepat', SABTU, '22:00', 201],
+    ['Sabtu 22.01', SABTU, '22:01', 400],
+    ['Minggu 07.00 tepat', MINGGU, '07:00', 201],
+    ['Minggu 21.30', MINGGU, '21:30', 201],
+    ['Minggu 06.30', MINGGU, '06:30', 400],
+  ])('jam kunjungan: %s', async (_n, tanggal, jamKunjungan, expected) => {
+    pada(SELASA, '03:00:00'); // dibeli dini hari: jam pembelian tidak berpengaruh
+    const res = await beli(budi, { tanggal_kunjungan: tanggal, waktu_kunjungan: jamKunjungan });
     expect(res.status).toBe(expected);
-    if (expected === 422) {
-      expect(res.body.error.code).toBe('PURCHASE_CLOSED');
-      expect(res.body.message).toMatch(/belum dibuka|sudah berakhir/);
+    if (expected === 400) {
+      expect(res.body.error.fields).toHaveProperty('waktu_kunjungan');
+      expect(res.body.message).toMatch(/07\.00–(19\.30|22\.00) WIB/);
     }
   });
 
-  test('setelah tutup: info "sudah berakhir" & default tanggal besok; tanggal lain juga tidak bisa dibeli', async () => {
+  test('jadwal kunjungan berubah mengikuti tanggal (weekday -> weekend) & dikembalikan API', async () => {
+    pada(SELASA, '10:00:00');
+    const rabu = await beli(budi, { tanggal_kunjungan: '2026-12-02', waktu_kunjungan: '19:00' });
+    expect(rabu.body.data.jam_kunjungan).toMatchObject({ hari: 'Rabu', jenis: 'weekday', tutup: '19:30', teks: '07.00–19.30 WIB' });
+    const minggu = await beli(budi, { tanggal_kunjungan: MINGGU, waktu_kunjungan: '21:00' });
+    expect(minggu.body.data.jam_kunjungan).toMatchObject({ hari: 'Minggu', jenis: 'weekend', tutup: '22:00', teks: '07.00–22.00 WIB' });
+    const harga = await request(app).get('/api/tiket/harga');
+    expect(harga.body.data.jadwal_kunjungan).toEqual({
+      zona_waktu: 'Asia/Jakarta',
+      senin_jumat: { buka: '07:00', tutup: '19:30' },
+      sabtu_minggu: { buka: '07:00', tutup: '22:00' },
+    });
+  });
+
+  test('setelah jam kunjungan hari ini berakhir: pembelian TETAP dibuka, default tanggal besok, tiket hari ini ditolak', async () => {
     pada(SELASA, '20:00:00');
     const harga = await request(app).get('/api/tiket/harga');
-    expect(harga.body.data.jadwal_pembelian).toMatchObject({ buka: false, tanggal_default: '2026-12-02' });
-    expect(harga.body.data.jadwal_pembelian.pesan).toMatch(/sudah berakhir/);
-    expect((await beli(budi, { tanggal_kunjungan: '2026-12-02' })).status).toBe(422);
+    expect(harga.body.data.jadwal_pembelian).toMatchObject({ buka: true, tanggal_default: '2026-12-02', kunjungan_hari_ini_berakhir: true });
+    expect(harga.body.data.jadwal_pembelian.pesan).toMatch(/24 jam/);
+    expect((await beli(budi, { tanggal_kunjungan: '2026-12-02' })).status).toBe(201);
+    const hariIni = await beli(budi, { tanggal_kunjungan: SELASA });
+    expect(hariIni.status).toBe(422);
+    expect(hariIni.body.error.code).toBe('JAM_KUNJUNGAN_BERAKHIR');
+    // Weekend: kunjungan hari ini masih bisa sampai 22.00.
+    pada(SABTU, '21:00:00');
+    expect((await beli(budi, { tanggal_kunjungan: SABTU, waktu_kunjungan: '21:30' })).status).toBe(201);
   });
 
   test('jam/tanggal dari client diabaikan; hanya jam server yang dipakai', async () => {
-    pada(SELASA, '19:45:00');
+    pada(SELASA, '19:45:00'); // jam kunjungan hari ini sudah berakhir (server)
     const res = await request(app)
       .post('/api/tiket/beli')
       .set(as(budi))
@@ -382,13 +418,19 @@ describe('Midtrans: pembayaran, webhook, idempotensi', () => {
     expect((await status(budi, kode)).body.data.status).toBe('MENUNGGU_PEMBAYARAN');
   });
 
-  test('jam pembelian dicek ulang saat memulai pembayaran', async () => {
+  test('pembayaran bisa kapan saja; tiket HARI INI tidak bisa dibayar setelah jam kunjungan hari ini berakhir', async () => {
     pada(SELASA, '19:25:00');
     const kode = await pesanBaru();
     pada(SELASA, '19:31:00');
     const res = await bayar(budi, kode);
     expect(res.status).toBe(422);
-    expect(res.body.error.code).toBe('PURCHASE_CLOSED');
+    expect(res.body.error.code).toBe('JAM_KUNJUNGAN_BERAKHIR');
+    // Tiket untuk besok tetap bisa dibayar malam hari.
+    await lepasKunciHarian();
+    pada(SELASA, '19:35:00');
+    const besok = await pesanBaru({ tanggal_kunjungan: '2026-12-02' });
+    pada(SELASA, '19:40:00');
+    expect((await bayar(budi, besok)).status).toBe(200);
   });
 
   test('Midtrans menolak membuat transaksi -> 502, status tidak berubah', async () => {
@@ -798,5 +840,42 @@ describe('akses Maps: hanya dengan tiket valid hari ini (diperiksa server)', () 
 
   test('admin tidak dibatasi (pengelolaan katalog)', async () => {
     expect((await terdekat(admin)).status).toBe(200);
+  });
+});
+
+describe('akses kunjungan (scan masuk) hanya di dalam jam kunjungan hari tersebut', () => {
+  let eka;
+  beforeAll(async () => {
+    await createUser({ email: 'eka@example.com', nama: 'Eka' });
+    eka = await login(app, 'eka@example.com');
+  });
+
+  test('weekday: sebelum 07.00 & setelah 19.30 ditolak (tercatat DITOLAK); 07.00–19.30 boleh; re-entry juga mengikuti jam', async () => {
+    pada(SELASA, '10:00:00');
+    const t = await pesanLunas(app, eka, pesanan({ nama_pengunjung: 'Eka Putri' }));
+    pada(SELASA, '06:30:00');
+    expect((await validasi(t.tiket.qr)).body.data).toMatchObject({ hasil: 'DI_LUAR_JAM_KUNJUNGAN', boleh_masuk: false });
+    expect((await konfirmasi(t.tiket.qr)).body.data.hasil).toBe('DI_LUAR_JAM_KUNJUNGAN');
+    pada(SELASA, '07:00:00');
+    expect((await konfirmasi(t.tiket.qr)).body.data.hasil).toBe('CHECK_IN');
+    pada(SELASA, '19:30:00');
+    expect((await konfirmasi(t.tiket.qr)).body.data.hasil).toBe('RE_ENTRY_DIIZINKAN');
+    pada(SELASA, '19:30:01');
+    expect((await konfirmasi(t.tiket.qr)).body.data.hasil).toBe('DI_LUAR_JAM_KUNJUNGAN');
+    const rows = await query(
+      `SELECT s.jenis, s.hasil FROM tiket_scan s JOIN tiket t ON t.id = s.tiket_id WHERE t.kode_tiket = ? ORDER BY s.id`,
+      [t.tiket.kode_tiket],
+    );
+    // Pemindaian yang ditolak tercatat (validasi & konfirmasi).
+    expect(rows.map((r) => r.hasil)).toEqual(['DI_LUAR_JAM_KUNJUNGAN', 'DI_LUAR_JAM_KUNJUNGAN', 'CHECK_IN', 'RE_ENTRY_DIIZINKAN', 'DI_LUAR_JAM_KUNJUNGAN']);
+  });
+
+  test('weekend (Sabtu): masuk pukul 21.30 boleh, 22.00.01 ditolak', async () => {
+    pada(SABTU, '08:00:00');
+    const t = await pesanLunas(app, eka, pesanan({ nama_pengunjung: 'Eka Putri', tanggal_kunjungan: SABTU }));
+    pada(SABTU, '21:30:00');
+    expect((await konfirmasi(t.tiket.qr)).body.data.hasil).toBe('CHECK_IN');
+    pada(SABTU, '22:00:01');
+    expect((await validasi(t.tiket.qr)).body.data.hasil).toBe('DI_LUAR_JAM_KUNJUNGAN');
   });
 });

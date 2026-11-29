@@ -9,21 +9,12 @@ const logger = require('../utils/logger');
 const waktu = require('../utils/waktu');
 const pesananModel = require('../models/pesananModel');
 const tiketModel = require('../models/tiketModel');
-const jadwalPembelian = require('./jadwalPembelianService');
+const jadwalKunjungan = require('./jadwalKunjunganService');
 const tiketService = require('./tiketService');
 const dokuClient = require('./dokuClient');
 const midtransClient = require('./midtransClient');
 const paymentGateway = require('./paymentGateway');
 const fcmService = require('./fcmService');
-
-/** Cek ulang jam pembelian (server, WIB). */
-function pastikanJamPembelian() {
-  const jadwal = jadwalPembelian.status();
-  if (!jadwal.buka) {
-    throw new AppError(422, 'PURCHASE_CLOSED', jadwal.pesan, { jadwal_pembelian: jadwal.pesan });
-  }
-  return jadwal;
-}
 
 function validasiTanggal(tanggal, hariIni) {
   if (tanggal < hariIni) {
@@ -73,8 +64,11 @@ async function rekonsiliasiTanggal(user, tanggal) {
  * aktif per tanggal kunjungan — dijamin UNIQUE `kunci_harian` di database.
  */
 async function buatPesanan(user, input) {
-  const jadwal = pastikanJamPembelian();
-  validasiTanggal(input.tanggal_kunjungan, jadwal.tanggal_hari_ini);
+  // Pembelian tersedia 24 jam. Yang divalidasi: tanggal & jam kunjungan
+  // menurut jadwal HARI pada tanggal kunjungan (WIB, jam server).
+  const sekarang0 = waktu.now();
+  validasiTanggal(input.tanggal_kunjungan, waktu.hariIniWib(sekarang0));
+  jadwalKunjungan.validasiKunjungan(input.tanggal_kunjungan, input.waktu_kunjungan, sekarang0);
   await perbaruiStatusOtomatis();
   await rekonsiliasiTanggal(user, input.tanggal_kunjungan);
   const aktif = await pesananModel.findAktifByUserTanggal(user.id, input.tanggal_kunjungan);
@@ -180,6 +174,7 @@ async function toDto(pesanan, { items, pembayaran } = {}) {
     nama_pemesan: pesanan.nama_pemesan,
     tanggal_kunjungan: pesanan.tanggal_kunjungan,
     waktu_kunjungan: typeof pesanan.waktu_kunjungan === 'string' ? pesanan.waktu_kunjungan.slice(0, 5) : pesanan.waktu_kunjungan,
+    jam_kunjungan: jadwalKunjungan.jamKunjungan(pesanan.tanggal_kunjungan),
     items: daftarItem.map((i) => ({
       kategori_pengunjung: i.kategori_pengunjung,
       jumlah: i.jumlah,
@@ -225,6 +220,7 @@ function legacyDto(t) {
     nama_pemesan: t.nama_pengunjung,
     tanggal_kunjungan: t.tanggal_kunjungan,
     waktu_kunjungan: typeof t.waktu_kunjungan === 'string' ? t.waktu_kunjungan.slice(0, 5) : t.waktu_kunjungan,
+    jam_kunjungan: jadwalKunjungan.jamKunjungan(t.tanggal_kunjungan),
     items: [],
     kategori_pengunjung: t.kategori_pengunjung,
     jumlah_tiket: t.jumlah_tiket,
@@ -256,9 +252,10 @@ async function mulaiBayar(kode, user, metode) {
   if (!gateway.daftarMetode().some((m) => m.kode === metode)) {
     throw AppError.badRequest('Metode pembayaran tidak tersedia.', { metode: 'Metode pembayaran tidak tersedia.' });
   }
-  // Jam pembelian & tanggal kunjungan dicek ulang saat memulai pembayaran.
-  const jadwal = pastikanJamPembelian();
-  validasiTanggal(pesanan.tanggal_kunjungan, jadwal.tanggal_hari_ini);
+  // Pembayaran bisa kapan saja (24 jam). Tanggal kunjungan dicek ulang:
+  // tiket untuk hari ini tidak bisa dibayar setelah jam kunjungan hari ini berakhir.
+  validasiTanggal(pesanan.tanggal_kunjungan, waktu.hariIniWib());
+  jadwalKunjungan.validasiKunjungan(pesanan.tanggal_kunjungan, null);
 
   const sekarang = waktu.now();
   const batas = new Date(pesanan.batas_bayar);
@@ -556,7 +553,6 @@ async function prosesNotifikasiMidtrans(body) {
 
 module.exports = {
   prosesNotifikasiMidtrans,
-  pastikanJamPembelian,
   perbaruiStatusOtomatis,
   buatPesanan,
   ambilPesananMilik,
