@@ -1,12 +1,7 @@
+@"
 node_modules/
+dist/
 .env
 .env.*
 !.env.example
-uploads/
-coverage/
-*.log
-# Service account Firebase & kredensial lain
-*service-account*.json
-firebase-adminsdk*.json
-tests/.uploads/
-database/backups/
+"@ | Set-Content .gitignore
